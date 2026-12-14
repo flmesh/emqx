@@ -43,6 +43,14 @@ Current behavior includes:
 - topic filter `msh/#`
 - blacklist-based channel policy
 
+### `meshcore-auth`
+
+Verifies MeshCore observer tokens for EMQX (token auth, as used by LetsMesh and
+meshcoretomqtt). Each observer may only publish under `meshcore/+/<its public key>/#`;
+CoreScope (`corescope`) subscribes to `meshcore/#`. Set the audience with
+`MESHCORE_AUTH_AUDIENCE` (default `mqtt.areyoumeshingwith.us`). Details and observer
+settings: [`meshcore-auth/README.md`](meshcore-auth/README.md).
+
 ## Configuration
 
 Runtime environment is provided through `.env`. For local testing, this repo includes [`.env.test`](/home/jbouse/Git/emqx/.env.test) and the CI workflow symlinks it to `.env`.

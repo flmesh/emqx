@@ -1,0 +1,25 @@
+# Podman Quadlet for meshcore-auth. Copy to /etc/containers/systemd/.
+# Set Image to the digest your pipeline publishes, and Network to the network EMQX uses
+# (EMQX reaches this service as http://meshcore-auth:8080).
+[Unit]
+Description=MeshCore token authenticator for EMQX
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=ghcr.io/flmesh/meshcore-auth:sha-COMMIT
+ContainerName=meshcore-auth
+Network=emqx.network
+Environment=AUTH_EXPECTED_AUDIENCE=mqtt.areyoumeshingwith.us
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+HealthCmd=python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"
+HealthInterval=30s
+
+[Service]
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
