@@ -43,13 +43,11 @@ Current behavior includes:
 - topic filter `msh/#`
 - blacklist-based channel policy
 
-### `meshcore-auth`
+### MeshCore observers
 
-Verifies MeshCore observer tokens for EMQX (token auth, as used by LetsMesh and
-meshcoretomqtt). Each observer may only publish under `meshcore/+/<its public key>/#`;
-CoreScope (`corescope`) subscribes to `meshcore/#`. Set the audience with
-`MESHCORE_AUTH_AUDIENCE` (default `mqtt.areyoumeshingwith.us`). Details and observer
-settings: [`meshcore-auth/README.md`](meshcore-auth/README.md).
+EMQX asks [`meshcore-auth`](https://github.com/flmesh/meshcore-auth) (deployed from that repo's
+Quadlet) to verify MeshCore observer tokens. Each observer may only use
+`meshcore/+/<its public key>/#`; CoreScope (`corescope`) subscribes to `meshcore/#`.
 
 ## Configuration
 

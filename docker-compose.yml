@@ -65,25 +65,6 @@ services:
     networks:
       emqx-bridge:
 
-  meshcore-auth:
-    build:
-      context: ./meshcore-auth
-      dockerfile: Containerfile
-    restart: unless-stopped
-    environment:
-      AUTH_EXPECTED_AUDIENCE: ${MESHCORE_AUTH_AUDIENCE:-mqtt.areyoumeshingwith.us}
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    networks:
-      emqx-bridge:
-
   mongodb:
     image: mongo:8.0
     labels:
