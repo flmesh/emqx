@@ -43,6 +43,12 @@ Current behavior includes:
 - topic filter `msh/#`
 - blacklist-based channel policy
 
+### MeshCore observers
+
+EMQX asks [`meshcore-auth`](https://github.com/flmesh/meshcore-auth) (deployed from that repo's
+Quadlet) to verify MeshCore observer tokens. Each observer may only use
+`meshcore/+/<its public key>/#`; CoreScope (`corescope`) subscribes to `meshcore/#`.
+
 ## Configuration
 
 Runtime environment is provided through `.env`. For local testing, this repo includes [`.env.test`](/home/jbouse/Git/emqx/.env.test) and the CI workflow symlinks it to `.env`.
