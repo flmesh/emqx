@@ -103,6 +103,12 @@ jobs:
           wait_for_service meshcore-auth 120
           wait_for_service emqx 120
 
+      - name: Unit test meshcore-auth (inside its image)
+        run: >-
+          docker compose run --rm --no-deps -e PYTHONDONTWRITEBYTECODE=1
+          -v "$PWD/meshcore-auth:/src:ro" -w /src meshcore-auth
+          python3 -m unittest -v test_verifier
+
       - name: Register ExHook
         run: ./register-exhook.sh
 

@@ -19,21 +19,28 @@ Response contract is EMQX's HTTP authenticator: HTTP 200 + JSON {"result": allow
 "acl": [...], "expire_at": <unix>}. A 5xx makes EMQX treat the result as ignore, so if this
 service is broken the chain falls through to default-deny rather than erroring open.
 
-    ignore  -> not a MeshCore-shaped client at all; not our business
-    deny    -> IS MeshCore-shaped, and the token is bad
+    ignore  -> username does not start with v1_; not our business
+    deny    -> any v1_ username (the namespace is reserved for MeshCore) whose token is bad
 """
 import base64
 import json
 import logging
 import os
 import re
+import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-EXPECTED_AUD = os.environ["AUTH_EXPECTED_AUDIENCE"]          # e.g. mqtt.areyoumeshingwith.us -- REQUIRED
+EXPECTED_AUD = os.environ.get("AUTH_EXPECTED_AUDIENCE", "").strip()   # e.g. mqtt.areyoumeshingwith.us -- REQUIRED
+if not EXPECTED_AUD:
+    sys.exit("AUTH_EXPECTED_AUDIENCE must be set to a non-empty value")
+MAX_BODY = 8192                    # EMQX sends username/password/clientid: a few hundred bytes
+MAX_INFLIGHT = int(os.environ.get("MAX_INFLIGHT", "64"))   # concurrent requests; excess get 503
+REQUEST_TIMEOUT_S = 5              # per-connection socket timeout (matches EMQX request_timeout)
 CLOCK_SKEW_S = int(os.environ.get("CLOCK_SKEW_S", "300"))      # tolerate iat slightly in the future
 LISTEN_PORT = int(os.environ.get("PORT", "8080"))
 
@@ -51,11 +58,15 @@ def b64url_decode(s: str) -> bytes:
 def evaluate(username: str, password: str) -> tuple[str, dict, str]:
     """Return (result, extras, reason). reason is for logs only."""
     # ---- is this even a MeshCore client? -----------------------------------------------
-    if not username or not username.startswith("v1_"):
+    if not username or not username.lower().startswith("v1_"):
         return "ignore", {}, "not v1_ username"
-    pub_hex = username[3:].strip().upper()
+    if not username.startswith("v1_"):
+        return "deny", {}, "v1_ prefix must be lowercase"
+    # v1_ is reserved for MeshCore: a malformed v1_ name is denied, never passed on to the
+    # other authenticators (so no other backend can ever log in a v1_ user).
+    pub_hex = username[3:].upper()
     if not HEX64.match(pub_hex):
-        return "ignore", {}, "username not v1_<64hex>"
+        return "deny", {}, "username not v1_<64hex>"
 
     # ---- from here on it IS MeshCore-shaped; failures are explicit denies -------------
     parts = (password or "").split(".")
@@ -69,18 +80,20 @@ def evaluate(username: str, password: str) -> tuple[str, dict, str]:
     except Exception:
         return "deny", {}, "header/payload not decodable"
 
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        return "deny", {}, "header/payload not JSON objects"
     if header.get("alg") != "Ed25519" or header.get("typ") != "JWT":
-        return "deny", {}, f"bad header {header}"
+        return "deny", {}, "bad header"
 
-    if not payload.get("publicKey") or not payload.get("iat"):
+    if not isinstance(payload.get("publicKey"), str) or payload.get("iat") is None:
         return "deny", {}, "missing publicKey/iat"
-    if str(payload["publicKey"]).upper() != pub_hex:
+    if payload["publicKey"].upper() != pub_hex:
         return "deny", {}, "payload.publicKey != username key"
 
     now = int(time.time())
     try:
         iat = int(payload["iat"])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "deny", {}, "iat not an int"
     if iat > now + CLOCK_SKEW_S:
         return "deny", {}, "iat in the future"
@@ -89,7 +102,7 @@ def evaluate(username: str, password: str) -> tuple[str, dict, str]:
     if exp is not None:
         try:
             exp = int(exp)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return "deny", {}, "exp not an int"
         if now > exp:
             return "deny", {}, "expired"
@@ -97,7 +110,7 @@ def evaluate(username: str, password: str) -> tuple[str, dict, str]:
     # Audience is REQUIRED here (the reference makes it optional). It is what stops a
     # token minted for someone else's broker being replayed against this one.
     if payload.get("aud") != EXPECTED_AUD:
-        return "deny", {}, f"aud {payload.get('aud')!r} != {EXPECTED_AUD!r}"
+        return "deny", {}, "aud mismatch"
 
     # ---- the signature ------------------------------------------------------------------
     try:
@@ -122,7 +135,12 @@ def evaluate(username: str, password: str) -> tuple[str, dict, str]:
     return "allow", extras, "ok"
 
 
+INFLIGHT = threading.BoundedSemaphore(MAX_INFLIGHT)
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = REQUEST_TIMEOUT_S                          # drop slow/idle connections
+
     def log_message(self, *_):                           # quiet the default access log
         pass
 
@@ -142,19 +160,42 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/auth":
             return self._json(404, {"error": "not found"})
+        if not INFLIGHT.acquire(blocking=False):
+            # Saturated: EMQX treats a 5xx as "ignore", so MeshCore logins fail closed.
+            return self._json(503, {"error": "busy"})
+        try:
+            self._auth()
+        finally:
+            INFLIGHT.release()
+
+    def _auth(self):
         try:
             n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"error": "bad length"})
+        if n < 0 or n > MAX_BODY:
+            return self._json(413, {"error": "body too large"})
+        try:
             req = json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return self._json(400, {"error": "bad json"})
-        username = req.get("username") or ""
-        result, extras, reason = evaluate(username, req.get("password") or "")
+        if not isinstance(req, dict):
+            return self._json(400, {"error": "body must be a JSON object"})
+        username, password = req.get("username"), req.get("password")
+        username = username if isinstance(username, str) else ""
+        password = password if isinstance(password, str) else ""
+        try:
+            result, extras, reason = evaluate(username, password)
+        except Exception:                                # never crash a request; fail closed
+            log.exception("evaluate failed")
+            result, extras, reason = ("deny" if username.lower().startswith("v1_") else "ignore"), {}, "internal error"
         short = (username[3:11] if username.startswith("v1_") else username)[:12]
         # %r escapes control characters, so client-supplied values cannot forge log lines.
         log.info("%s user=%r clientid=%r reason=%r", result.upper(), short, str(req.get("clientid"))[:64], reason[:200])
         self._json(200, {"result": result, **extras})
 
-
 if __name__ == "__main__":
     log.info("meshcore-auth verifier listening on :%d, aud=%s", LISTEN_PORT, EXPECTED_AUD)
-    ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()
+    server = ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), Handler)
+    server.daemon_threads = True
+    server.serve_forever()

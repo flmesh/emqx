@@ -21,11 +21,16 @@ flowchart LR
 | Accepted if | `publicKey` = username key, signature valid for that key, not expired, `aud` = `AUTH_EXPECTED_AUDIENCE` |
 | Granted ACL | `allow all meshcore/+/<PUBKEY>/#` (upper and lower case), `deny all #` |
 | Not `v1_…` | returns `ignore`, so the other authenticators (Meshtastic) are unaffected |
+| Malformed `v1_…` | `deny`: the `v1_` prefix is reserved for MeshCore, so no other backend can log one in |
 | Service down | EMQX treats it as `ignore`: MeshCore logins fail, nothing else changes |
 
 Deploy: `docker-compose.yml` service, or the Podman Quadlet [`meshcore-auth.container`](meshcore-auth.container).
 
-Env: `AUTH_EXPECTED_AUDIENCE` (required), `PORT` (default 8080), `CLOCK_SKEW_S` (default 300).
+Env: `AUTH_EXPECTED_AUDIENCE` (required, non-empty; startup fails otherwise), `PORT` (default 8080),
+`CLOCK_SKEW_S` (default 300), `MAX_INFLIGHT` (default 64 concurrent checks; extra requests get 503,
+which EMQX treats as ignore, so MeshCore logins fail closed). Request bodies over 8 KiB are refused.
+
+Tests: `python3 -m unittest -v test_verifier` (needs `cryptography`).
 Health: `GET /healthz`. No outbound network needed; reachable only from EMQX.
 
 ## Observer settings (meshcoretomqtt)
