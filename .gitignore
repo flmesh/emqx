@@ -3,3 +3,4 @@ logs
 data
 *.pem
 mongodb/backups
+__pycache__/
